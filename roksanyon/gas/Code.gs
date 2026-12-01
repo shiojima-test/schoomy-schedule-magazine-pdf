@@ -1,5 +1,6 @@
 /**
- * ロクサンヨン アップロード v1.2（合言葉なし・報告書と放課後スクーミー部の抜粋つき）
+ * ロクサンヨン アップロード v1.3（合言葉なし・報告書と放課後スクーミー部の抜粋つき）
+ * v1.3: 文字読み取り（OCR）の呼び出しを直した（v1.2はドキュメント形式を指定していて読み取れなかった）
  *
  * サトエリさん用のアップ画面（ウェブアプリ）。
  * 月号を選んでPDFを送ると、ドライブの「ロクサンヨン公開」フォルダに置き、
@@ -10,7 +11,7 @@
  *
  * デプロイ: ウェブアプリ / 次のユーザーとして実行=自分 / アクセス=全員
  */
-var VERSION = '1.2';
+var VERSION = '1.3';
 var FOLDER_ID = '1acenOS-UcYfSbFqtKL_Nt8D8ymrmj6YU';                 // ロクサンヨン公開
 var SHEET_ID = '1v5_TuOy0FcOQoDqXcYIV6YqHJTPburmvtccXyNBwsUc';       // ロクサンヨン掲載一覧（自動・さわらない）
 var HEADER = ['year', 'month', 'label', 'cover_url', 'download_url', 'size_mb', 'file_name', 'updated', 'file_id'];
@@ -66,7 +67,7 @@ function uploadIssue(year, month, base64) {
 function ocrHead(base64png) {
   if (!base64png) return '';
   var blob = Utilities.newBlob(Utilities.base64Decode(base64png), 'image/png', 'roksanyon-ocr.png');
-  var doc = Drive.Files.insert({ title: 'ロクサンヨン抜粋_文字読み取り（一時）', mimeType: MimeType.GOOGLE_DOCS }, blob, { ocr: true, ocrLanguage: 'ja' });
+  var doc = Drive.Files.insert({ title: 'ロクサンヨン抜粋_文字読み取り（一時）' }, blob, { ocr: true, ocrLanguage: 'ja' });
   try {
     return DocumentApp.openById(doc.id).getBody().getText();
   } finally {
