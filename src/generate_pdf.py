@@ -11,7 +11,11 @@
 #       二分探索し、2段に収まる範囲で最大＝紙面を最も埋める値を採用
 #     - transform を使わないため右端にも余白が出ない
 #     - page.pdf に page_ranges='1' を付与し、出力を物理的に1ページへ固定
-__version__ = '4'
+# v5: 掲載用（--start-month 指定時）に「これまでのフェスタ」を追加。
+#     年度の4月から開始月の前月までの festa / contest のうち、状態が「確定」で
+#     ホームページ非公開（is_published=FALSE）でないものを、空いた段に小さく並べる。
+#     ホームページ用（全期間）のPDFには出さない。
+__version__ = '5'
 
 import argparse
 import asyncio
@@ -132,6 +136,100 @@ def filter_from_month(rows, start_month):
     return kept
 
 
+def fiscal_start_of(start_month):
+    """開始月 'YYYY-MM' が属する年度の4月を 'YYYY-04' で返す。"""
+    y, m = (int(x) for x in start_month.split('-'))
+    return f"{y if m >= 4 else y - 1}-04"
+
+
+def short_date(row):
+    """'7/18'・'7/25〜26'・'9/28〜10/2' の形にする（これまでのフェスタ用）。"""
+    ds = (row.get('date_start') or '').strip().replace('-', '/').split('/')
+    de = (row.get('date_end') or '').strip().replace('-', '/').split('/')
+    if len(ds) != 3:
+        return ''
+    head = f"{int(ds[1])}/{int(ds[2])}"
+    if len(de) != 3 or de == ds:
+        return head
+    if de[1] == ds[1]:
+        return f"{head}〜{int(de[2])}"
+    return f"{head}〜{int(de[1])}/{int(de[2])}"
+
+
+def merge_series(items):
+    """同じシリーズ（タイトルの最初の語が同じ）の回を1行にまとめる。
+    例: カインズフェスタ in 東大阪店／in 交野店 → カインズフェスタ（東大阪店・交野店）"""
+    groups = OrderedDict()
+    for ds, it in items:
+        head = it['title'].split(' ', 1)[0]
+        key = head if len(head) >= 5 else it['title']
+        groups.setdefault(key, []).append((ds, it))
+    out = []
+    for key, g in groups.items():
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        titles = [it['title'] for _, it in g]
+        lcp = titles[0]
+        for t in titles[1:]:
+            while not t.startswith(lcp):
+                lcp = lcp[:-1]
+        base = lcp[:lcp.rfind(' ')] if ' ' in lcp and not lcp.endswith(' ') else lcp.rstrip()
+        rest = [t[len(base):].strip() for t in titles]
+        if base.endswith(' in'):
+            base = base[:-3]
+            rest = [r[3:] if r.startswith('in ') else r for r in rest]
+        first, last = g[0][1], g[-1][1]
+        d1 = first['date'].split('〜')[0]
+        d2 = last['date'].split('〜')[-1]
+        if '/' not in d2:
+            d2 = last['date'].split('〜')[0].split('/')[0] + '/' + d2
+        if d2.split('/')[0] == d1.split('/')[0]:
+            d2 = d2.split('/')[1]
+        merged = dict(first)
+        merged['title'] = f"{base.strip()}（{'・'.join(rest)}）"
+        merged['date'] = d1 if d1 == d2 else f"{d1}〜{d2}"
+        out.append((g[0][0], merged))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def fetch_past(start_month):
+    """年度の4月〜開始月の前月に開催した festa / contest（確定・HP非公開でないもの）。"""
+    if not start_month:
+        return [], ''
+    fy = fiscal_start_of(start_month)
+    resp = requests.get(CSV_URL, timeout=30)
+    resp.raise_for_status()
+    resp.encoding = 'utf-8'
+    items = []
+    for r in csv.DictReader(StringIO(resp.text)):
+        t = (r.get('type') or '').strip().lower()
+        if t not in ('festa', 'contest'):
+            continue
+        if (r.get('status') or '').strip() != '確定':
+            continue
+        if (r.get('is_published') or '').strip().upper() == 'FALSE':
+            continue
+        ds = (r.get('date_start') or '').strip()
+        key = month_key_of(r)
+        if not ds or key is None or not (fy <= key < start_month):
+            continue
+        items.append((ds.replace('/', '-'), {
+            'kind_class': 'contest' if t == 'contest' else 'festa',
+            'date': short_date(r),
+            'title': (r.get('title') or '').strip(),
+            'location': (r.get('location') or '').strip(),
+        }))
+    items.sort(key=lambda x: x[0])
+    items = merge_series(items)
+    y, m = (int(x) for x in start_month.split('-'))
+    py, pm = (y, m - 1) if m > 1 else (y - 1, 12)
+    label = f"{int(fy[:4])}年{int(fy[5:])}月〜{'' if py == int(fy[:4]) else str(py) + '年'}{pm}月"
+    print(f'past festa: {len(items)} items ({label})')
+    return [x[1] for x in items], label
+
+
 def format_date(row):
     dt = (row.get('date_text') or '').strip()
     if dt:
@@ -215,7 +313,7 @@ def month_label(key):
     return f'{y}年{int(m)}月'
 
 
-def render_html(groups, version, update_date, logo_data_uri):
+def render_html(groups, version, update_date, logo_data_uri, past=None, past_label=''):
     env = Environment(loader=FileSystemLoader(Path(__file__).parent))
     template = env.get_template('template.html')
 
@@ -226,6 +324,8 @@ def render_html(groups, version, update_date, logo_data_uri):
         update_date=update_date,
         logo_data_uri=logo_data_uri,
         blocks=blocks,
+        past=past or [],
+        past_label=past_label,
     )
 
 
@@ -289,7 +389,8 @@ def main():
     logo_b64 = base64.b64encode(logo_path.read_bytes()).decode('ascii')
     logo_data_uri = f"data:image/svg+xml;base64,{logo_b64}"
 
-    html = render_html(groups, config['version'], config['last_update'], logo_data_uri)
+    past, past_label = fetch_past(start_month)
+    html = render_html(groups, config['version'], config['last_update'], logo_data_uri, past, past_label)
     asyncio.run(html_to_pdf(html, args.output))
     print(f"Generated: {args.output}")
 

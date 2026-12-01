@@ -108,6 +108,32 @@
   .dlabel { color: var(--gray-light); font-size: calc(5.4pt * var(--k)); font-weight: 500; padding-right: calc(0.2mm * var(--k)); }
   .dval { color: #111; font-weight: 500; }
 
+
+  /* これまでのフェスタ（掲載用のみ・空いた段に入る） */
+  .past-block { break-inside: avoid; margin-top: calc(1.6mm * var(--k)); border: 0.4pt solid #d9d4c7; background: #FFFCF5; }
+  .past-header {
+    display: flex; align-items: baseline; gap: calc(2mm * var(--k));
+    background: var(--cream); color: var(--teal-dark); font-weight: 900;
+    font-size: calc(8.5pt * var(--k)); padding: calc(1.1mm * var(--k)) calc(2.5mm * var(--k));
+    letter-spacing: 0.04em;
+  }
+  .past-header .past-period { font-size: calc(6pt * var(--k)); font-weight: 700; color: var(--gray); letter-spacing: 0; }
+  .past-lead { font-size: calc(5.8pt * var(--k)); color: var(--gray); padding: calc(0.8mm * var(--k)) calc(2.5mm * var(--k)) 0; }
+  .past-list { padding: calc(0.6mm * var(--k)) calc(2.5mm * var(--k)) calc(1.4mm * var(--k)); }
+  .past-item {
+    display: grid; grid-template-columns: calc(1.6mm * var(--k)) calc(15mm * var(--k)) 1fr;
+    align-items: baseline; column-gap: calc(1.2mm * var(--k));
+    font-size: calc(7pt * var(--k)); line-height: 1.32;
+    padding: calc(0.7mm * var(--k)) 0; border-bottom: 0.3pt dotted #d9d4c7;
+  }
+  .past-item:last-child { border-bottom: none; }
+  .past-item .dot { width: calc(1.6mm * var(--k)); height: calc(1.6mm * var(--k)); border-radius: 50%; align-self: start; margin-top: calc(0.9mm * var(--k)); }
+  .past-item.festa .dot { background: var(--teal); }
+  .past-item.contest .dot { background: var(--orange); }
+  .past-date { font-weight: 700; color: var(--teal-dark); white-space: nowrap; }
+  .past-name { font-weight: 700; color: #111; word-break: keep-all; overflow-wrap: anywhere; }
+  .past-loc { display: none; font-weight: 400; color: var(--gray-light); font-size: calc(5.4pt * var(--k)); margin-left: calc(1mm * var(--k)); white-space: nowrap; }
+
   .footer {
     position: absolute; bottom: 4mm; left: 7mm; right: 7mm;
     border-top: 1.2pt solid var(--teal); padding-top: 1.2mm;
@@ -175,6 +201,16 @@
       </div>
     </div>
     {% endfor %}
+    {% if past %}
+    <div class="past-block">
+      <div class="past-header">これまでのフェスタ<span class="past-period">{{ past_label }}</span></div>
+      <div class="past-list">
+        {% for p in past %}
+        <div class="past-item {{ p.kind_class }}"><span class="dot"></span><span class="past-date">{{ p.date }}</span><span class="past-name">{{ p.title }}</span></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
   </div>
 
   <div class="footer">
