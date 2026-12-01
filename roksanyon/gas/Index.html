@@ -3,6 +3,9 @@
 <head>
 <base target="_top">
 <meta charset="utf-8">
+<!-- v1.2 抜粋用：PDFの縮小画像と文字（pdf.js）、見開きの切り出し（pdf-lib）。この画面だけで読み込む -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 <style>
 :root{--ink:#1a1a1a;--sub:#5b5b5b;--line:#e3e3e3;--bg:#f6f6f4;--card:#fff;--yellow:#ffbe00;--ok:#1f7a4a;--ng:#b3261e}
 *{box-sizing:border-box}
@@ -26,6 +29,14 @@ h2{font-size:16px;margin:0}
 .ghost{font:inherit;font-size:13px;border:1px solid var(--line);background:transparent;color:var(--sub);border-radius:999px;padding:6px 12px;cursor:pointer;white-space:nowrap}
 .ghost.warn{border-color:var(--ng);color:var(--ng)}
 .empty{color:var(--sub);font-size:14px;margin:0}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.pg{border:2px solid var(--line);border-radius:10px;padding:6px;background:var(--card);cursor:pointer;display:flex;flex-direction:column;gap:6px}
+.pg canvas{width:100%;height:auto;display:block;border-radius:4px}
+.pg .tag{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px;align-self:flex-start;background:#eee;color:var(--sub)}
+.pg.report{border-color:#1f6fd1}.pg.report .tag{background:#1f6fd1;color:#fff}
+.pg.houkago{border-color:#e07b00}.pg.houkago .tag{background:#e07b00;color:#fff}
+.pg input{font-size:13px;padding:6px 8px}
+.legend{font-size:13px;color:var(--sub);line-height:1.7;margin:0}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -33,7 +44,7 @@ h2{font-size:16px;margin:0}
 <main class="wrap">
   <header>
     <h1>ロクサンヨンをアップする</h1>
-    <p class="sub">PDFを選んで「アップして公開」を押すと、すぐにホームページに載ります。</p>
+    <p class="sub">PDFを選んで「アップして公開」を押すと、すぐにホームページに載ります。報告書と放課後スクーミー部の見開きは、同時に抜粋フォルダにも保存されます。</p>
   </header>
 
   <div id="main">
@@ -49,6 +60,11 @@ h2{font-size:16px;margin:0}
       <div>
         <label for="pdf">PDFファイル</label>
         <input id="pdf" type="file" accept="application/pdf">
+      </div>
+      <div id="pick" hidden>
+        <label>報告書・放課後スクーミー部の見開き</label>
+        <p class="legend" id="pickNote">見開きを調べています…</p>
+        <div class="grid" id="grid"></div>
       </div>
       <button class="btn" id="upBtn" type="button">アップして公開</button>
     </section>
@@ -98,20 +114,162 @@ function renderList(items) {
 
 google.script.run.withSuccessHandler(renderList).withFailureHandler(function (e) { say(e.message, true); }).listIssues();
 
+// ---------- v1.2 報告書・放課後スクーミー部の抜粋 ----------
+var KIND = { none: '', report: '報告書', houkago: '放課後スクーミー部' };
+var pdfBytes = null, pages = [];   // pages[i] = {kind, auto, title, el}
+if (window.pdfjsLib) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+var CMAP = { cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/', cMapPacked: true };
+
+function pageNo(i) { // i は0始まり。表紙（1枚目）のあとは見開きごとに「05-06」のように数える
+  if (i === 0) return '01';
+  var a = 2 * (i + 1) - 3, b = a + 1;
+  return ('0' + a).slice(-2) + '-' + ('0' + b).slice(-2);
+}
+function cleanTitle(t) { return String(t || '').replace(/[\\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40); }
+function titleFromOcr(text) {
+  var lines = String(text).split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean);
+  var skip = /レポート|note|YouTube|You Tube|こちら|対象|テーマ|実施|QR|確認|詳しく|No\.|^\W+$/i;
+  for (var k = 0; k < lines.length; k++) { if (!skip.test(lines[k]) && lines[k].length >= 6) return cleanTitle(lines[k]); }
+  return '';
+}
+function paint(p) {
+  p.el.className = 'pg' + (p.kind !== 'none' ? ' ' + p.kind : '');
+  p.tagEl.textContent = p.kind === 'none' ? pageNo(p.i) + '　抜粋しない' : pageNo(p.i) + '　' + KIND[p.kind];
+  p.inEl.hidden = p.kind !== 'report';
+}
+function countNote() {
+  var r = pages.filter(function (p) { return p.kind === 'report'; }).length;
+  var h = pages.filter(function (p) { return p.kind === 'houkago'; }).length;
+  $('pickNote').textContent = '報告書 ' + r + '・放課後スクーミー部 ' + h + '。違うところはタップで直せます（抜粋しない→報告書→放課後→抜粋しない）。報告書が2見開き続くときは、2枚目もタップすると1つのPDFにまとまります。';
+}
+
+$('pdf').onchange = function () {
+  var file = $('pdf').files[0];
+  pages = []; pdfBytes = null; $('grid').innerHTML = ''; $('pick').hidden = true;
+  if (!file || !window.pdfjsLib) return;
+  $('pick').hidden = false; $('pickNote').textContent = '見開きを調べています…';
+  file.arrayBuffer().then(function (buf) {
+    pdfBytes = buf;
+    return pdfjsLib.getDocument(Object.assign({ data: new Uint8Array(buf.slice(0)) }, CMAP)).promise;
+  }).then(function (doc) {
+    var jobs = [];
+    for (var i = 0; i < doc.numPages; i++) jobs.push(setupPage(doc, i));
+    return Promise.all(jobs);
+  }).then(function () { countNote(); })
+    .catch(function (e) { $('pickNote').textContent = 'PDFを調べられませんでした（' + e.message + '）。公開はできます。'; });
+};
+
+function setupPage(doc, i) {
+  var p = { i: i, kind: 'none', auto: false, title: '' };
+  var el = document.createElement('div'); el.className = 'pg';
+  var cv = document.createElement('canvas');
+  var tag = document.createElement('span'); tag.className = 'tag';
+  var inp = document.createElement('input'); inp.type = 'text'; inp.placeholder = '題（ファイル名に入ります）'; inp.hidden = true;
+  inp.onclick = function (ev) { ev.stopPropagation(); };
+  inp.oninput = function () { p.title = cleanTitle(inp.value); };
+  el.appendChild(cv); el.appendChild(tag); el.appendChild(inp);
+  p.el = el; p.tagEl = tag; p.inEl = inp;
+  el.onclick = function () { p.kind = p.kind === 'none' ? 'report' : p.kind === 'report' ? 'houkago' : 'none'; p.auto = false; paint(p); countNote(); };
+  pages[i] = p; $('grid').appendChild(el); paint(p);
+  return doc.getPage(i + 1).then(function (page) {
+    var vp1 = page.getViewport({ scale: 1 });
+    var small = page.getViewport({ scale: 360 / vp1.width });
+    cv.width = small.width; cv.height = small.height;
+    return page.render({ canvasContext: cv.getContext('2d'), viewport: small }).promise.then(function () {
+      return page.getTextContent();
+    }).then(function (tc) {
+      var text = tc.items.map(function (t) { return t.str; }).join('').replace(/\s/g, '');
+      if (/部員募集中|放課後スクーミー部/.test(text)) { p.kind = 'houkago'; p.auto = true; paint(p); return; }
+      if (i === 0) return; // 表紙
+      // 左上（札と題のあるところ）を大きめに描いて、ドライブの文字読み取りに回す
+      var big = page.getViewport({ scale: 1600 / vp1.width });
+      var full = document.createElement('canvas'); full.width = big.width; full.height = big.height;
+      return page.render({ canvasContext: full.getContext('2d'), viewport: big }).promise.then(function () {
+        var cw = Math.round(full.width * 0.45), ch = Math.round(full.height * 0.25);
+        var crop = document.createElement('canvas'); crop.width = cw; crop.height = ch;
+        crop.getContext('2d').drawImage(full, 0, 0, cw, ch, 0, 0, cw, ch);
+        var b64 = crop.toDataURL('image/png').split(',')[1];
+        return new Promise(function (ok) {
+          google.script.run.withSuccessHandler(function (txt) {
+            if (/レポート|ﾚﾎﾟｰﾄ/.test(txt || '')) { p.kind = 'report'; p.auto = true; p.title = titleFromOcr(txt); p.inEl.value = p.title; paint(p); }
+            ok();
+          }).withFailureHandler(function () { ok(); }).ocrHead(b64);
+        });
+      });
+    });
+  });
+}
+
+// 抜粋するまとまり：報告書の2枚目（自動で札が見つからず、すぐ前が報告書）は前のまとまりにつなげる
+function groups() {
+  var out = [];
+  pages.forEach(function (p) {
+    if (p.kind === 'none') return;
+    var last = out[out.length - 1];
+    if (p.kind === 'report' && !p.auto && last && last.kind === 'report' && last.idx[last.idx.length - 1] === p.i - 1) { last.idx.push(p.i); return; }
+    out.push({ kind: p.kind, idx: [p.i], title: p.title });
+  });
+  return out;
+}
+function nameOf(g, y, m) {
+  var a = pageNo(g.idx[0]).split('-')[0], b = pageNo(g.idx[g.idx.length - 1]).split('-').pop();
+  var pp = a === b ? a : a + '-' + b;
+  var t = g.kind === 'report' ? pages[g.idx[0]].title : '';
+  return y + '年' + ('0' + m).slice(-2) + '月号_' + pp + '_' + KIND[g.kind] + (t ? '_' + t : '') + '.pdf';
+}
+function toB64(u8) {
+  var s = '', CH = 0x8000;
+  for (var i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+  return btoa(s);
+}
+function saveExtracts(y, m) {
+  var gs = groups();
+  if (!gs.length || !pdfBytes || !window.PDFLib) return Promise.resolve([]);
+  return PDFLib.PDFDocument.load(pdfBytes.slice(0), { ignoreEncryption: true }).then(function (src) {
+    var done = [], chain = Promise.resolve();
+    gs.forEach(function (g) {
+      chain = chain.then(function () {
+        return PDFLib.PDFDocument.create().then(function (out) {
+          return out.copyPages(src, g.idx).then(function (cp) {
+            cp.forEach(function (pg) { out.addPage(pg); });
+            return out.save();
+          });
+        }).then(function (bytes) {
+          return new Promise(function (ok, ng) {
+            google.script.run.withSuccessHandler(function (r) { done.push(r.name); ok(); })
+              .withFailureHandler(function (e) { ng(e); }).saveExtract(nameOf(g, y, m), toB64(bytes));
+          });
+        });
+      });
+    });
+    return chain.then(function () { return done; });
+  });
+}
+
 $('upBtn').onclick = function () {
   var file = $('pdf').files[0];
   if (!file) { say('PDFファイルを選んでください。', true); return; }
-  var label = $('y').value + '年' + $('m').value + '月号';
+  var y = $('y').value, m = $('m').value;
   var btn = $('upBtn'); btn.disabled = true; btn.textContent = 'アップ中です（そのままお待ちください）'; hideMsg();
   var reader = new FileReader();
   reader.onload = function () {
     var b64 = String(reader.result).split(',')[1];
     google.script.run.withSuccessHandler(function (res) {
-      btn.disabled = false; btn.textContent = 'アップして公開'; $('pdf').value = '';
-      renderList(res.list); say(res.label + 'を公開しました。ホームページに載っています。');
+      renderList(res.list);
+      btn.textContent = '抜粋を保存しています';
+      saveExtracts(y, m).then(function (names) {
+        btn.disabled = false; btn.textContent = 'アップして公開'; $('pdf').value = '';
+        $('grid').innerHTML = ''; $('pick').hidden = true; pages = []; pdfBytes = null;
+        say(res.label + 'を公開しました。ホームページに載っています。' + (names.length ? '抜粋を' + names.length + '件保存しました：' + names.join('、') : ''));
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = 'アップして公開';
+        say(res.label + 'は公開しましたが、抜粋の保存で止まりました（' + (e && e.message || e) + '）。', true);
+      });
     }).withFailureHandler(function (e) {
       btn.disabled = false; btn.textContent = 'アップして公開'; say(e.message, true);
-    }).uploadIssue($('y').value, $('m').value, b64);
+    }).uploadIssue(y, m, b64);
   };
   reader.onerror = function () { btn.disabled = false; btn.textContent = 'アップして公開'; say('PDFを読み込めませんでした。', true); };
   reader.readAsDataURL(file);

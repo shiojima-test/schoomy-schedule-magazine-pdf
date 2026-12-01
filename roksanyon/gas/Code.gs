@@ -1,17 +1,21 @@
 /**
- * ロクサンヨン アップロード v1.1（合言葉なし）
+ * ロクサンヨン アップロード v1.2（合言葉なし・報告書と放課後スクーミー部の抜粋つき）
  *
  * サトエリさん用のアップ画面（ウェブアプリ）。
  * 月号を選んでPDFを送ると、ドライブの「ロクサンヨン公開」フォルダに置き、
  * ホームページが読む掲載一覧シートをその場で作り直す。
+ * v1.2: 同時に、報告書（実験レポート）と放課後スクーミー部の見開きを1つずつPDFにして、
+ *       ロクサンヨン634の「報告書・放課後スクーミー部_抜粋」フォルダに保存する。
+ *       見開きの見分けは画面側（放課後＝「部員募集中」の文字、報告書＝左上の札をドライブの文字読み取りで確認）。
  *
  * デプロイ: ウェブアプリ / 次のユーザーとして実行=自分 / アクセス=全員
  */
-var VERSION = '1.1';
+var VERSION = '1.2';
 var FOLDER_ID = '1acenOS-UcYfSbFqtKL_Nt8D8ymrmj6YU';                 // ロクサンヨン公開
 var SHEET_ID = '1v5_TuOy0FcOQoDqXcYIV6YqHJTPburmvtccXyNBwsUc';       // ロクサンヨン掲載一覧（自動・さわらない）
 var HEADER = ['year', 'month', 'label', 'cover_url', 'download_url', 'size_mb', 'file_name', 'updated', 'file_id'];
 var MAX_MB = 30;
+var EXTRACT_FOLDER_ID = '1n3oQi0roGknkYUOEoRe56kQ857a3ZlKb';       // ロクサンヨン634/報告書・放課後スクーミー部_抜粋
 
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
@@ -56,6 +60,32 @@ function uploadIssue(year, month, base64) {
     lock.releaseLock();
   }
   return { label: year + '年' + month + '月号', id: file.getId(), list: listIssues() };
+}
+
+/** 画面から: 見開きの左上の画像（PNG）の文字を読む。ドライブの文字読み取り（OCR）を使い、作った一時ドキュメントはすぐ消す */
+function ocrHead(base64png) {
+  if (!base64png) return '';
+  var blob = Utilities.newBlob(Utilities.base64Decode(base64png), 'image/png', 'roksanyon-ocr.png');
+  var doc = Drive.Files.insert({ title: 'ロクサンヨン抜粋_文字読み取り（一時）', mimeType: MimeType.GOOGLE_DOCS }, blob, { ocr: true, ocrLanguage: 'ja' });
+  try {
+    return DocumentApp.openById(doc.id).getBody().getText();
+  } finally {
+    Drive.Files.remove(doc.id);
+  }
+}
+
+/** 画面から: 抜き出した見開きのPDFを抜粋フォルダに保存する。同じ名前があれば _v2, _v3… を付けて残す（上書きしない） */
+function saveExtract(name, base64) {
+  if (!name || !base64) throw new Error('抜粋の中身がありません。');
+  name = String(name).replace(/[\\\/:*?"<>|]/g, '');
+  if (!/\.pdf$/.test(name)) name += '.pdf';
+  var bytes = Utilities.base64Decode(base64);
+  if (!(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) throw new Error('抜粋がPDFになっていません。');
+  var folder = DriveApp.getFolderById(EXTRACT_FOLDER_ID);
+  var base = name.replace(/\.pdf$/, ''), out = name, n = 1;
+  while (folder.getFilesByName(out).hasNext()) { n++; out = base + '_v' + n + '.pdf'; }
+  var file = folder.createFile(Utilities.newBlob(bytes, 'application/pdf', out));
+  return { name: out, id: file.getId() };
 }
 
 /** 画面から: 取り下げ（ゴミ箱へ。ドライブのゴミ箱から戻せる） */
@@ -120,5 +150,7 @@ function rebuild_() {
 /** エディタから一度だけ実行して、権限の許可と動作確認をする */
 function setupTest() {
   rebuild_();
+  DriveApp.getFolderById(EXTRACT_FOLDER_ID).getName();
+  Logger.log('文字読み取りの確認: ' + (typeof Drive !== 'undefined'));
   Logger.log('ロクサンヨン アップロード v' + VERSION + ' / 公開中 ' + collect_().length + '号');
 }
